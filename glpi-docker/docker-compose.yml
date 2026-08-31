@@ -1,0 +1,79 @@
+name: glpi-boasafra
+
+services:
+  db:
+    image: "mariadb:${DB_VERSION:-11.4}"
+    container_name: glpi-db
+    restart: unless-stopped
+    command: >
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
+      --innodb-file-per-table=1
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?defina DB_ROOT_PASSWORD no .env}
+      MARIADB_DATABASE: ${GLPI_DB_NAME:-glpi}
+      MARIADB_USER: ${GLPI_DB_USER:-glpi}
+      MARIADB_PASSWORD: ${GLPI_DB_PASSWORD:?defina GLPI_DB_PASSWORD no .env}
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  glpi:
+    image: "glpi/glpi:${GLPI_VERSION:-10.0.26}"
+    container_name: glpi
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      GLPI_DB_HOST: ${GLPI_DB_HOST:-db}
+      GLPI_DB_PORT: ${GLPI_DB_PORT:-3306}
+      GLPI_DB_NAME: ${GLPI_DB_NAME:-glpi}
+      GLPI_DB_USER: ${GLPI_DB_USER:-glpi}
+      GLPI_DB_PASSWORD: ${GLPI_DB_PASSWORD:?defina GLPI_DB_PASSWORD no .env}
+      TZ: America/Sao_Paulo
+    volumes:
+      - glpi_data:/var/glpi
+      # GLPI 10.x guarda o marketplace fora de /var/glpi
+      - glpi_marketplace:/var/www/glpi/marketplace
+    ports:
+      - "${GLPI_HTTP_PORT:-8080}:80"
+
+  # Agente Linux em container. Sobe apenas com:  docker compose --profile agent up -d
+  # Serve para inventariar o proprio host Docker e para varreduras de rede
+  # (netdiscovery / netinventory) disparadas pelo GLPI.
+  agent:
+    build:
+      context: ./agent
+      args:
+        GLPI_AGENT_VERSION: ${GLPI_AGENT_VERSION:-1.19}
+    image: "boasafra/glpi-agent:${GLPI_AGENT_VERSION:-1.19}"
+    container_name: glpi-agent
+    restart: unless-stopped
+    profiles: ["agent"]
+    depends_on:
+      - glpi
+    # host network + PID do host: o agente enxerga as interfaces e os
+    # processos reais da maquina, nao os do container.
+    network_mode: host
+    pid: host
+    environment:
+      GLPI_AGENT_SERVER: ${GLPI_AGENT_SERVER:-http://localhost:8080/front/inventory.php}
+      GLPI_AGENT_TAG: ${GLPI_AGENT_TAG:-boasafra}
+      GLPI_AGENT_DELAYTIME: "3600"
+    volumes:
+      - agent_data:/var/lib/glpi-agent
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /dev:/host/dev:ro
+      - /etc/machine-id:/etc/machine-id:ro
+
+volumes:
+  glpi_data:
+  glpi_marketplace:
+  db_data:
+  agent_data:
